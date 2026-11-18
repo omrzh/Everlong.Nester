@@ -43,6 +43,31 @@ not belong here, and an entry is deleted when it is done, never struck through.
   silently.
 - **The placement / anchor seam does not exist.** No `ILayerAnchor`, no flip/clamp/DPI, and one
   window-confined `ILayerStage` per shell (`ConnectLedger` in `ShellBase.Broker.cs`).
+- **A derived router's close can return its lease off the main thread, or skip the return.** In
+  `RouterBase.CloseCoreAsync` the bridge puts the close transaction on the main thread and nothing after
+  it: `await context.Result.Task` and `await convergence.Completion` capture no main-thread context, so the
+  `finally` — and `_handle.Release()` under it — resumes on whichever thread completed them, and the release
+  unmounts the stage from there (`StagePanel.UnmountLease` → `RecomputeTabModes` → a `ZIndex` read). The
+  bridge call sits outside the `try`, so a throw there — a dispatcher already shutting down — never reaches
+  the `finally`: `_closed` is already 1, nothing retries, the lease is not returned and `Model.Settle` never
+  runs. The release path also carries none of `DepartForTeardown`'s `VerifyAccess`, so the affinity
+  violation surfaces three frames below the lease call instead of naming it. Three parts, one shape: the
+  bridge inside the `try`, the `finally` marshalled when a dispatcher is bound, and the same `VerifyAccess`
+  gate on `LayerHandleBase.Release` / `ILayerLedger.Drop` — a host with no bound dispatcher stays inline,
+  which is the documented degradation. The lease section of `docs/design/layer.md` gains the sentence it
+  lacks, that returning a lease is main-thread work, in the change that makes it true.
+- **The nav chrome discards the landing task its contract faults.** `RouteLink.HandleClickLogic` and
+  `RouteTreeControl.OnChildItemClicked` both issue `_ = router.RouteAsync(...)`, so the task is unreachable
+  from the click that caused it: a pre-commit throw — which the lifecycle section of
+  `docs/design/routing.md` promises faults the caller's await — arrives only as an `UnobservedTaskException`
+  once the task is finalized, with no location, page type or stack. `RouterBase.RunToLandingAsync` awaits
+  the same landing, its remark saying an unobserved one would swallow the fault. Observing is one half; the
+  other is that the chrome has nowhere to report — `IRouter` publishes no error channel, `RouterBase`'s is
+  `internal`, and the chrome lives in `Extensions.*`. The cheaper sink is `IErrorReporter` on `IRouter`: no
+  new dependency, since `RouterBase` already holds one, `IShell` already implements it and DI already maps
+  the interface to the shell; the alternative, walking the visual tree to an `IShell` ancestor, is closed to
+  a bare control and to a headless host.
+
 ## Open verdicts
 
 - **`dialog.md`'s chrome contract** — the theme-key table (`Nester.DialogChrome.*`, `Nester.Dialog.Width.*`,
@@ -121,3 +146,8 @@ Decided against, recorded so the question is not opened twice.
   `RouteGenerator.cs` collects the `[Layout<T>]` targets). Not built: a `[Layout<T>]`-referenced model can
   also carry `[Routable]`, and the reference is compilation-local, so the premise holds only inside one
   assembly. The runtime reports a blank page instead (`RoutingView.Body.cs`, `BodyOf`).
+- **A shell-owned `UnobservedTaskException` subscription.** The event is process-wide and carries no owner,
+  so binding it per shell subscribes once per window to the same event and leaves each subscriber guessing
+  which window a failure belongs to. The host owns it: the error-reporting section of
+  `docs/design/hosting.md` assigns process-level failures to the app's handler, and the hook binds with the
+  lifetime. What the framework owes is the other half — that a navigation fault never becomes unobserved.

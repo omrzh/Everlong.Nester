@@ -47,6 +47,11 @@ slot below it, a result channel, and a dismissal rule.
   a dialog whose peers are *results*, while the dismissal settles nothing.
 - **The show call never guarantees a result.** A dismissal is a normal outcome and the caller reads
   `null`.
+- **One show call is one lease; a chain is one overlay.** `ShowAsync` derives an overlay, routes once
+  and settles the caller from it, so two calls are two layers and the first lease ends before its
+  result settles. A flow whose first dialog opens a second derives its own dialog-band overlay whose
+  default layout is the dimmer and routes each stage into it: one lease and one dimmer then span the
+  chain, and the hand-over carries no gap.
 - **The default views are replacements, not a mechanism.** Each is an ordinary view an application
   substitutes through its locator, and they share a theme contract, so an application restyles the
   shipped dialogs by redefining keys rather than by copying views.
