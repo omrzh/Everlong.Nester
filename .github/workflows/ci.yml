@@ -36,6 +36,24 @@ jobs:
       - name: Commit gate, every project (build, format, test)
         run: ./.agents/commit-gate.sh --all
 
+      # TEMPORARY diagnostic — removed before the branch is deleted.
+      - name: Diagnose SDK band and test host
+        if: always()
+        run: |
+          dotnet --version || true
+          ls /usr/share/dotnet/sdk || true
+          ls /usr/share/dotnet/sdk-manifests || true
+
+      - name: Upload the gate logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-logs
+          path: |
+            .agents/tmp/commit-gate/
+            .agents/tmp/TestResults/
+          if-no-files-found: ignore
+
   templates:
     runs-on: ubuntu-latest
     steps:
