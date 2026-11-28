@@ -142,15 +142,23 @@ links_a_pending_file() {
     resolved="$(cd "$proj_dir" && realpath -m "$include")"
     while IFS= read -r pending; do
       [ -n "$pending" ] || continue
-      [ "$resolved" = "$REPO_ROOT/$pending" ] && return 0
+      # Both sides through one normaliser: `realpath` on a Windows host answers
+      # `D:\...`, while git's path and `$REPO_ROOT` are `/d/...`, so a raw
+      # comparison never matches and the widening goes silent.
+      [ "$resolved" = "$(cd "$REPO_ROOT" && realpath -m "$pending")" ] && return 0
     done <<<"$CODE_PENDING"
-  done < <(grep -o 'Compile Include="[^"]*"' "$proj" 2>/dev/null | sed 's/Compile Include="//; s/"$//')
+  # `</dev/null`: an applet in a process substitution must not hold the script's stdin.
+  done < <(grep -o 'Compile Include="[^"]*"' "$proj" </dev/null 2>/dev/null \
+    | sed 's/Compile Include="//; s/"$//')
   return 1
 }
 
 mkdir -p "$LOG_DIR"
 
-mapfile -t PROJECTS < <(grep -o 'Project Path="[^"]*"' "$SOLUTION" | sed 's/Project Path="//; s/"$//')
+# Every external command met inside a process substitution carries `</dev/null`:
+# under niubash, this repository's bash, the applet inherits the script's own
+# stdin and can drain it, and `--message -` is read from exactly that stream.
+mapfile -t PROJECTS < <(grep -o 'Project Path="[^"]*"' "$SOLUTION" </dev/null | sed 's/Project Path="//; s/"$//')
 
 # ---------------------------------------------------------------- self-test --
 if [ "$SELF_TEST" = 1 ]; then
@@ -360,7 +368,7 @@ if [ "$DO_FORMAT" = 1 ]; then
         FOUND=0
         while IFS= read -r LINE; do
           [ -n "$LINE" ] && { FORMAT_FINDINGS+=("$LINE"); FOUND=1; }
-        done < <(diagnostics "$LOG")
+        done < <(diagnostics "$LOG" </dev/null)
         if [ "$FOUND" = 0 ]; then
           FORMAT_FINDINGS+=("$PROJ: no diagnostic line (whitespace only) — ${LOG#"$REPO_ROOT"/}")
         fi
@@ -416,6 +424,17 @@ if [ "$DO_TEST" = 1 ]; then
 fi
 
 # ------------------------------------------------------------------ message --
+# A path that cannot be read is not a malformed message: name what it is instead
+# of letting the shape checks read an empty subject as a bad one.
+if [ -n "$MESSAGE" ] && [ "$MESSAGE" != "-" ] && ! cat "$MESSAGE" >/dev/null 2>&1; then
+  head_line "message ($MESSAGE)"
+  bad "message" "unreadable"
+  note "cannot read '$MESSAGE'"
+  record message fail "unreadable"
+  FAILED=1
+  MESSAGE=""
+fi
+
 if [ -n "$MESSAGE" ]; then
   head_line "message ($MESSAGE)"
   if [ "$MESSAGE" = "-" ]; then RAW="$(cat)"; else RAW="$(cat "$MESSAGE")"; fi
